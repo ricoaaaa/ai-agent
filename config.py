@@ -21,8 +21,13 @@ def _times(name: str) -> list[str]:
 
 @dataclass(frozen=True)
 class Settings:
+    ai_provider: str = os.getenv("AI_PROVIDER", "claude").strip().lower()
+
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
     model: str = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
+
+    gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
+    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
     bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
     channel_id: str = os.getenv("TELEGRAM_CHANNEL_ID", "")
