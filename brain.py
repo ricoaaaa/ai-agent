@@ -1,12 +1,29 @@
-"""Claude bilan ishlash: post matni, reel ssenariysi, suhbat javobi."""
+"""AI bilan ishlash: post matni, reel ssenariysi, suhbat javobi. Claude yoki Gemini."""
 import json
 import re
 
-from anthropic import AsyncAnthropic
-
 from config import business_info, settings
 
-client = AsyncAnthropic(api_key=settings.anthropic_api_key)
+_anthropic = None
+_gemini = None
+
+
+def _get_anthropic():
+    global _anthropic
+    if _anthropic is None:
+        from anthropic import AsyncAnthropic
+
+        _anthropic = AsyncAnthropic(api_key=settings.anthropic_api_key)
+    return _anthropic
+
+
+def _get_gemini():
+    global _gemini
+    if _gemini is None:
+        from google import genai
+
+        _gemini = genai.Client(api_key=settings.gemini_api_key)
+    return _gemini
 
 
 def _system(extra: str) -> str:
@@ -14,7 +31,27 @@ def _system(extra: str) -> str:
 
 
 async def _ask(system: str, messages: list[dict], max_tokens: int = 1200) -> str:
-    r = await client.messages.create(
+    if settings.ai_provider == "gemini":
+        from google.genai import types
+
+        contents = [
+            types.Content(
+                role="model" if m["role"] == "assistant" else "user",
+                parts=[types.Part(text=m["content"])],
+            )
+            for m in messages
+        ]
+        r = await _get_gemini().aio.models.generate_content(
+            model=settings.gemini_model,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=system,
+                max_output_tokens=max_tokens * 3,
+            ),
+        )
+        return (r.text or "").strip()
+
+    r = await _get_anthropic().messages.create(
         model=settings.model,
         max_tokens=max_tokens,
         system=system,
