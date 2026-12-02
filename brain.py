@@ -1,6 +1,7 @@
-"""AI bilan ishlash: post matni, reel ssenariysi, suhbat javobi. Claude yoki Gemini."""
+"""AI bilan ishlash: post matni, reel ssenariysi, suhbat javobi va Owner Agent."""
 import json
 import re
+from typing import Any, Callable, Awaitable
 
 from config import business_info, settings
 
@@ -103,3 +104,81 @@ async def make_reply(history: list[dict]) -> str:
         "egasi tez orada javob berishini ayt. Odamning tilida javob ber."
     )
     return await _ask(system, history, max_tokens=500)
+
+
+async def run_owner_agent(
+    history: list[dict],
+    tools: dict[str, Callable[[], Awaitable[str] | str]],
+) -> str:
+    """
+    Loyiha egasi (siz) bilan Gemini kabi muloqot qiladigan va buyruq bajaradigan agent.
+    tools: {"publish_post_now": async_fn, "publish_reel_now": async_fn, "get_status": fn}
+    """
+    system = _system(
+        "Sen loyiha egasining shaxsiy AI yordamchisi va boshqaruv agentisan (Gemini kabi). "
+        "Foydalanuvchi bilan tabiiy, aniq va foydali muloqot qil. "
+        "MUHIM QOIDA: Foydalanuvchi yozgan har qanday gapni o'zboshimchalik bilan 'postga tayyorlama'. "
+        "Faqat foydalanuvchi aniq 'post yoz' yoki 'postga tayyorla' deb so'ragandagina post matni yoz. "
+        "Agar foydalanuvchi biror amalni bajarishni buyursa (kanalga post chiqarish, reel yasash/joylash, "
+        "holatni/jadvalni ko'rish), tegishli tool'ni chaqir va natijasini hisobot qilib ayt. "
+        "Oddiy savol yoki suhbat bo'lsa, shunchaki aqlli javob ber."
+    )
+
+    if settings.ai_provider == "gemini":
+        from google.genai import types
+
+        # Mavjud async/sync funksiyalarni Gemini tool ro'yxatiga beramiz
+        tool_list = list(tools.values())
+        contents = [
+            types.Content(
+                role="model" if m["role"] == "assistant" else "user",
+                parts=[types.Part(text=m["content"])],
+            )
+            for m in history[-15:]
+        ]
+
+        # Bir necha bosqichli tool chaqiruv sikli (max 5 qadam)
+        for _ in range(5):
+            resp = await _get_gemini().aio.models.generate_content(
+                model=settings.gemini_model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system,
+                    tools=tool_list,
+                    max_output_tokens=2000,
+                ),
+            )
+
+            # Agar model tool chaqirishni so'rasa
+            calls = resp.function_calls or []
+            if not calls:
+                return (resp.text or "Bajarildi.").strip()
+
+            contents.append(resp.candidates[0].content)
+            response_parts = []
+            for fc in calls:
+                fn = tools.get(fc.name)
+                if fn is None:
+                    result_str = f"Noma'lum buyruq: {fc.name}"
+                else:
+                    try:
+                        res = fn()
+                        if hasattr(res, "__await__"):
+                            res = await res
+                        result_str = str(res)
+                    except Exception as e:
+                        result_str = f"Xatolik: {e}"
+
+                response_parts.append(
+                    types.Part.from_function_response(
+                        name=fc.name,
+                        response={"result": result_str},
+                    )
+                )
+
+            contents.append(types.Content(role="user", parts=response_parts))
+
+        return "Vazifa bajarildi, lekin javobni yakunlashda limitga yetildi."
+
+    # Agar ai_provider anthropic bo'lsa, oddiy suhbat/buyruq rejimi
+    return await _ask(system, history[-15:], max_tokens=1200)
