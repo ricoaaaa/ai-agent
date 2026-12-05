@@ -3,6 +3,7 @@ import json
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from config import settings
 
@@ -20,8 +21,19 @@ def _save(items: list[dict]) -> None:
     FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), "utf-8")
 
 
+def _tz() -> ZoneInfo:
+    """settings.timezone matn ('Asia/Tashkent') yoki tayyor tzinfo bo'lishi mumkin."""
+    tz = getattr(settings, "timezone", None)
+    if tz is not None and not isinstance(tz, str):
+        return tz
+    try:
+        return ZoneInfo(tz or "Asia/Tashkent")
+    except Exception:
+        return ZoneInfo("Asia/Tashkent")
+
+
 def now_local() -> datetime:
-    return datetime.now(settings.timezone).replace(tzinfo=None)
+    return datetime.now(_tz()).replace(tzinfo=None)
 
 
 def add_items(raw: list[dict]) -> list[dict]:
