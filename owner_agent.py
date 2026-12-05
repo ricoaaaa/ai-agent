@@ -1,79 +1,97 @@
-import asyncio
+import json
+from datetime import datetime
+
 from google import genai
 from google.genai import types
 
-import instagram
-import store
+import plan_store
 import telegram_channel
 from config import settings
 
-# Gemini mijozini yaratamiz (API kalitingiz config.py da bo'lsa o'shani bering)
 client = genai.Client(api_key=settings.gemini_api_key)
 
 SYSTEM_PROMPT = """
-Sen foydalanuvchining shaxsiy AI yordamchisi va biznes agentisan (huddi Gemini kabi).
-Foydalanuvchi bilan samimiy, aqlli va aniq muloqot qil.
-Senda quyidagi real tizim funksiyalari (tools) bor:
-- publish_channel_post: Telegram kanalga hozir post chiqarish.
-- publish_instagram_reel: Instagramga hozir yangi reel yasab joylash.
-- get_system_status: Tizim holati, DRY_RUN rejimi va jadvallarni ko'rish.
+Sen matematika o'qituvchisining shaxsiy yordamchisi va Telegram kanal agentisan.
+Bugungi sana: {today} ({weekday}). Vaqt zonasi: Asia/Tashkent.
 
-Agar foydalanuvchi biror ishni bajarishni so'rasa, avval tegishli funksiyani chaqir,
-natijasini ol va unga tushunarli qilib hisobot ber. Oddiy savol bersa, aqlli suhbatdoshdek javob ber.
+Funksiyalaring:
+- save_month_plan: ustoz yuborgan oylik rejani saqlaydi.
+- show_plan: saqlangan reja va holatlarni ko'rsatadi.
+- cancel_post: bitta rejalashtirilgan postni bekor qiladi.
+- publish_channel_post: kanalga hozir post chiqaradi.
+- get_system_status: tizim holati.
+
+QOIDALAR:
+1. Ustoz reja yuborsa (sanalar, mavzular, masalalar soni), uni o'zing tahlil qilib
+   save_month_plan ga JSON qilib ber. Ruxsat so'rama, darhol saqla.
+2. Har element: {{"date": "YYYY-MM-DD", "time": "HH:MM", "topic": "...", "count": 5, "level": "oson|o'rta|qiyin"}}.
+3. "6-dekabr" kabi sanalarni bugungi sanaga qarab to'g'ri yilga o'tkaz. O'tib ketgan oyni keyingi yilga qo'yma, avval so'ra.
+4. Vaqt aytilmasa 09:00, soni aytilmasa 5, qiyinlik aytilmasa "o'rta" ishlat.
+5. Saqlagach, jadvalni qisqa ro'yxat qilib ko'rsat va "Belgilangan vaqtlarda o'zim joylayman" de.
+   Xato bo'lsa ustoz tuzatadi: cancel_post va qayta save_month_plan bilan tuzat.
+6. Faqat sana yoki mavzu umuman yo'q bo'lsagina ustozdan so'ra.
 """
 
 
-# --- Agent ishlata oladigan funksiyalar (Tools) ---
+async def save_month_plan(plan_json: str) -> str:
+    """Oylik rejani saqlaydi. plan_json: elementlar ro'yxati (JSON matn),
+    har biri date (YYYY-MM-DD), time (HH:MM), topic, count, level maydonlariga ega."""
+    try:
+        added = plan_store.add_items(json.loads(plan_json))
+    except Exception as e:
+        return f"Xatolik: reja saqlanmadi ({e})"
+    lines = [f"{i['id']} | {i['date']} {i['time']} | {i['topic']} | {i['count']} ta | {i['level']}" for i in added]
+    return f"{len(added)} ta post saqlandi:\n" + "\n".join(lines)
+
+
+def show_plan() -> str:
+    """Barcha rejalashtirilgan postlar va ularning holatini qaytaradi."""
+    items = plan_store.list_items()
+    if not items:
+        return "Reja bo'sh."
+    return "\n".join(
+        f"{i['id']} | {i['date']} {i['time']} | {i['topic']} | {i['count']} ta | {i['status']}" for i in items
+    )
+
+
+def cancel_post(post_id: str) -> str:
+    """Rejadagi bitta postni id bo'yicha bekor qiladi."""
+    return "Bekor qilindi." if plan_store.set_status(post_id, "cancelled") else "Bunday id topilmadi."
+
 
 async def publish_channel_post() -> str:
-    """Telegram kanalga bitta yangi post tayyorlab joylaydi."""
+    """Kanalga hozir bitta post chiqaradi."""
     try:
         await telegram_channel.publish_post()
-        return "Muvaffaqiyatli: Telegram kanalga post chiqarildi."
-    except Exception as e:
-        return f"Xatolik yuz berdi: {e}"
-
-
-async def publish_instagram_reel() -> str:
-    """Instagram uchun yangi video reel yasaydi va joylaydi."""
-    try:
-        await instagram.publish_reel()
-        return "Muvaffaqiyatli: Instagram reel tayyorlandi va joylandi."
+        return "Muvaffaqiyatli: kanalga post chiqarildi."
     except Exception as e:
         return f"Xatolik yuz berdi: {e}"
 
 
 def get_system_status() -> dict:
-    """Bot sozlamalari, dry_run holati va jadval vaqtlarini qaytaradi."""
+    """Tizim holati."""
     return {
         "dry_run": settings.dry_run,
         "timezone": str(settings.timezone),
-        "channel_times": settings.channel_times,
-        "reel_times": settings.reel_times,
+        "pending_posts": len(plan_store.list_items(only_pending=True)),
     }
 
 
-TOOLS = [publish_channel_post, publish_instagram_reel, get_system_status]
+TOOLS = [save_month_plan, show_plan, cancel_post, publish_channel_post, get_system_status]
 
-
-# --- Asosiy muloqot va qaror qabul qilish sikli ---
 
 async def ask(history: list[dict]) -> str:
-    """Suhbat tarixini oladi, kerak bo'lsa tool chaqiradi va yakuniy javob qaytaradi."""
-    # store.history formatini Gemini formatiga o'tkazamiz
     contents = []
-    for msg in history[-15:]:  # Oxirgi 15 ta xabarni eslab qoladi
+    for msg in history[-15:]:
         role = "model" if msg["role"] == "assistant" else "user"
         contents.append(types.Content(role=role, parts=[types.Part.from_text(text=msg["content"])]))
+
+    now = plan_store.now_local()
+    system = SYSTEM_PROMPT.format(today=now.strftime("%Y-%m-%d"), weekday=now.strftime("%A"))
 
     response = await client.aio.models.generate_content(
         model="gemini-2.5-flash",
         contents=contents,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_PROMPT,
-            tools=TOOLS,
-            temperature=0.7,
-        ),
+        config=types.GenerateContentConfig(system_instruction=system, tools=TOOLS, temperature=0.4),
     )
-
     return response.text or "Vazifa bajarildi."
