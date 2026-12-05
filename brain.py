@@ -29,8 +29,8 @@ def _safe_gemini_model(model_name: str | None) -> str:
     name = (model_name or "").strip()
     if name.startswith("models/"):
         name = name.removeprefix("models/")
-    if not name or name == "gemini-2.5-flash":
-        return "gemini-3.5-flash-lite"
+    if not name:
+        return "gemini-3.8-flash"
     return name
 
 
@@ -39,7 +39,7 @@ def _chat_model() -> str:
 
 
 def _math_model() -> str:
-    """Post va test yozish uchun. .env da GEMINI_MATH_MODEL berilsa, kuchliroq model ishlatiladi."""
+    """Post va test yozish uchun. .env da GEMINI_MATH_MODEL berilsa, shu model ishlatiladi."""
     custom = getattr(settings, "gemini_math_model", None)
     return _safe_gemini_model(custom) if custom else _chat_model()
 
@@ -81,7 +81,7 @@ def _parse_json(text: str):
     return json.loads(text)
 
 
-async def _ask_json(prompt: str, system: str, model: str, temperature: float = 0.4, retries: int = 2):
+async def _ask_json(prompt: str, system: str, model: str, temperature: float = 0.3, retries: int = 2):
     last_err: Exception | None = None
     for _ in range(retries):
         try:
@@ -96,7 +96,7 @@ async def _ask_json(prompt: str, system: str, model: str, temperature: float = 0
                 ),
             )
             return _parse_json(getattr(r, "text", "") or "")
-        except Exception as e:  # noto'g'ri JSON yoki tarmoq xatosi: qayta urinamiz
+        except Exception as e:
             last_err = e
             await asyncio.sleep(1)
     raise RuntimeError(f"AI javobi o'qilmadi: {last_err!r}")
@@ -112,7 +112,7 @@ def safe_html(text: str) -> str:
     '<', '>' va '&' belgilari (masalan x < 5) escape qilinadi, faqat <b> <i> <u> <code> <pre> qoladi."""
     text = html.escape(html.unescape(text or ""), quote=False)
     text = re.sub(r"&lt;(/?)(" + "|".join(_ALLOWED_TAGS) + r")&gt;", r"<\1\2>", text)
-    for tag in _ALLOWED_TAGS:  # teglar juftlanmagan bo'lsa, hammasini olib tashlaymiz
+    for tag in _ALLOWED_TAGS:
         if len(re.findall(rf"<{tag}>", text)) != len(re.findall(rf"</{tag}>", text)):
             text = re.sub(rf"</?{tag}>", "", text)
     return text.strip()
@@ -129,7 +129,7 @@ _HINT_RE = re.compile(r"\((\d+)\s*ta masala/test,\s*qiyinlik:\s*([^)]+)\)\s*$")
 
 
 def _parse_hint(topic: str | None) -> tuple[str | None, int, str]:
-    """math_scheduler yuboradigan 'Mavzu (10 ta masala/test, qiyinlik: o'rta)' matnini ajratadi."""
+    """'Mavzu (10 ta masala/test, qiyinlik: o'rta)' matnini ajratadi."""
     if not topic:
         return None, 5, "o'rta"
     m = _HINT_RE.search(topic)
@@ -149,18 +149,21 @@ def _clean_tests(raw_tests) -> list[dict]:
             continue
         if not q or len(opts) < 2 or not (0 <= ci < len(opts)):
             continue
-        if len(set(opts)) != len(opts):  # bir xil variantlar bo'lsa, savol yaroqsiz
+        if len(set(opts)) != len(opts):
             continue
         out.append(
-            {"question": q, "options": opts, "correct_index": ci,
-             "explanation": plain(t.get("explanation", ""))[:200]}
+            {
+                "question": q,
+                "options": opts,
+                "correct_index": ci,
+                "explanation": plain(t.get("explanation", ""))[:200],
+            }
         )
     return out
 
 
 async def _verify_tests(tests: list[dict]) -> list[dict]:
-    """Javoblarni 2-bosqichda mustaqil tekshiradi: to'g'ri javobni ko'rsatmasdan qayta yechtiradi.
-    Mos kelmagan savollar tashlab yuboriladi (ruxsatsiz joylanadigan post uchun xavfsizlik)."""
+    """Javoblarni 2-bosqichda mustaqil tekshiradi."""
     if not tests:
         return tests
     payload = [{"i": i, "question": t["question"], "options": t["options"]} for i, t in enumerate(tests)]
@@ -175,7 +178,7 @@ async def _verify_tests(tests: list[dict]) -> list[dict]:
         answers = {int(a["i"]): int(a["index"]) for a in data.get("answers", [])}
     except Exception as e:
         print(f"[ogohlantirish] Javoblarni tekshirish ishlamadi: {e!r}")
-        return tests  # tekshiruv o'zi ishlamasa, savollarni saqlab qolamiz
+        return tests
     kept = [t for i, t in enumerate(tests) if answers.get(i) == t["correct_index"]]
     if len(kept) < len(tests):
         print(f"[tekshiruv] {len(tests) - len(kept)} ta shubhali savol olib tashlandi")
@@ -183,7 +186,7 @@ async def _verify_tests(tests: list[dict]) -> list[dict]:
 
 
 def _shuffle_options(tests: list[dict]) -> list[dict]:
-    """AI to'g'ri javobni ko'pincha bir xil joyga qo'yadi, shuning uchun aralashtiramiz."""
+    """Variantlar tartibini aralashtiradi."""
     for t in tests:
         correct = t["options"][t["correct_index"]]
         random.shuffle(t["options"])
@@ -192,24 +195,30 @@ def _shuffle_options(tests: list[dict]) -> list[dict]:
 
 
 async def make_math_package(topic: str | None = None, recent_topics: list | None = None) -> dict:
-    """Kanal uchun to'plam: mavzu posti, yechimli misollar va quiz testlar.
-    topic: 'Kvadrat tenglamalar (10 ta masala/test, qiyinlik: o'rta)' ko'rinishida ham kelishi mumkin."""
+    """Kanal uchun to'plam: mavzu posti, yechimli misollar va quiz testlar."""
     base_topic, count, level = _parse_hint(topic)
-    n_tests = max(1, min(count, 10))  # Telegram kanalida ortiqcha spam bo'lmasin
+    n_tests = max(1, min(count, 10))
     recent = [str(x) for x in (recent_topics or [])][:15]
 
-    topic_line = (
-        f"Mavzu: {base_topic}" if base_topic
-        else "Mavzuni o'zing tanla (business.md dagi mavzulardan), lekin bu oxirgi mavzular bo'lmasin: "
-             + (", ".join(recent) or "yo'q")
-    )
+    if base_topic:
+        topic_line = (
+            f"MAVZU (QAT'IY SHU MAVZU): {base_topic}\n"
+            "DIQQAT: Mavzuni o'zgartirma, boshqa mavzuga o'tma, o'zing yangi mavzu tanlama! "
+            "Barcha post, misol va testlar FAQAT shu mavzu doirasida bo'lsin."
+        )
+    else:
+        topic_line = (
+            "Mavzuni o'zing tanla (business.md dagi mavzulardan), lekin bu oxirgi mavzular bo'lmasin: "
+            + (", ".join(recent) or "yo'q")
+        )
+
     prompt = f"""{topic_line}
 Qiyinlik: {level}
 Test savollari soni: {n_tests}
 
 Telegram kanal uchun to'plam tayyorla va FAQAT JSON qaytar:
 {{
-  "topic": "mavzu nomi",
+  "topic": "{base_topic or 'mavzu nomi'}",
   "topic_post": "mavzu posti",
   "example_post": "yechimli misollar posti",
   "tests": [
@@ -228,14 +237,16 @@ Talablar:
 - Har bir javobni yozishdan oldin hisobla va tekshir. Ishonching komil bo'lmagan masalani berma.
 - Faqat o'zbek tilida (lotin).
 """
-    data = await _ask_json(prompt, _business_text(), _math_model())
+    data = await _ask_json(prompt, _business_text(), _math_model(), temperature=0.2 if base_topic else 0.4)
 
     tests = _clean_tests(data.get("tests"))
     tests = await _verify_tests(tests)
     tests = _shuffle_options(tests)
 
+    final_topic = base_topic or plain(data.get("topic") or "Matematika")[:100]
+
     return {
-        "topic": plain(data.get("topic") or base_topic or "Matematika")[:100],
+        "topic": final_topic[:100],
         "topic_post": safe_html(data.get("topic_post", "")),
         "example_post": safe_html(data.get("example_post", "")),
         "tests": tests,
@@ -262,15 +273,15 @@ def _owner_system_prompt() -> str:
         "Qoidalar:\n"
         "1. Salomlashsa, samimiy salomlashib, qanday yordam kerakligini so'ra.\n"
         "2. Matematika mavzusi, misol yoki kod so'ralsa, to'liq va tartibli javob ber.\n"
-        "3. Ustoz oylik reja yuborsa (sanalar, mavzular, masalalar soni), ruxsat so'ramasdan "
-        "save_month_plan ni chaqir. plan_json: ro'yxat, har elementi "
-        '{"date":"YYYY-MM-DD","time":"HH:MM","topic":"...","count":5,"level":"oson|o\'rta|qiyin"}. '
-        "Vaqt aytilmasa 09:00, soni aytilmasa 5, qiyinlik aytilmasa o'rta. "
+        "3. Ustoz oylik reja yoki bitta/bir nechta mavzu yuborsa (sanalar, mavzular, masalalar soni yoki shunchaki mavzu), "
+        "ruxsat so'ramasdan va mavzuni o'zgartirmasdan save_month_plan ni chaqir. "
+        'plan_json: ro\'yxat, har elementi {"date":"YYYY-MM-DD","time":"HH:MM","topic":"...","count":5,"level":"oson|o\'rta|qiyin"}. '
+        f"Sana aytilmasa {now:%Y-%m-%d}, vaqt aytilmasa 09:00, soni aytilmasa 5, qiyinlik aytilmasa o'rta ishlat. "
         "O'tib ketgan oyni keyingi yilga qo'yma, avval ustozdan so'ra. "
         "Saqlagach jadvalni qisqa ko'rsat va belgilangan vaqtlarda o'zing joylashingni ayt.\n"
         "4. Reja noto'g'ri bo'lsa, cancel_post va save_month_plan bilan tuzat. "
         "Rejani ko'rsatish uchun show_plan.\n"
-        "5. 'Hozir post chiqar' desa, publish_channel_post.\n"
+        "5. 'Hozir post chiqar' desa, publish_channel_post (kerak bo'lsa topic bilan) chaqir.\n"
         "6. Oddiy suhbatni o'zboshimchalik bilan kanal postiga aylantirma."
     )
 
@@ -292,7 +303,6 @@ async def chat_with_owner(history: list[dict], tools: dict | None = None) -> str
             config=types.GenerateContentConfig(
                 system_instruction=system,
                 tools=tool_list,
-                # Tool'larni faqat pastdagi siklimiz chaqirsin, aks holda bir funksiya ikki marta ishlashi mumkin
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
                 max_output_tokens=4000,
                 temperature=0.4,
